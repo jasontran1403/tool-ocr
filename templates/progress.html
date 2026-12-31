@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaddleOCR Service · Tiến trình</title>
+<style>
+  :root { --bg:#eef1f6; --panel:#fff; --border:#e5e7eb; --text:#242938; --muted:#7a8193;
+          --accent:#315bd6; --ok:#1b8a4b; --run:#d98a1b; --err:#c23b3b; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+         background:var(--bg); color:var(--text); font-size:13.5px; }
+  .wrap { display:flex; height:100vh; }
+  .left { width:20%; min-width:260px; max-width:420px; border-right:1px solid var(--border);
+          background:var(--panel); display:flex; flex-direction:column; overflow:hidden; }
+  .right { flex:1; display:flex; flex-direction:column; overflow:hidden; background:#f6f8fb; }
+  .lhead { padding:14px 16px 10px; border-bottom:1px solid var(--border); }
+  .lhead h1 { font-size:15px; margin:0 0 2px; }
+  .lhead .sub { color:var(--muted); font-size:11px; line-height:1.4; }
+  .stats { display:flex; gap:8px; margin-top:10px; }
+  .stat { flex:1; background:#f3f6ff; border-radius:8px; padding:7px 9px; text-align:center; }
+  .stat b { color:var(--accent); font-size:16px; display:block; }
+  .stat span { font-size:10px; color:var(--muted); }
+  #drop { margin:12px 16px; border:2px dashed #b9c2d6; border-radius:10px; background:#fafbff;
+          padding:16px; text-align:center; color:var(--muted); cursor:pointer; font-size:12px; transition:.15s; }
+  #drop.over { border-color:var(--accent); background:#eef3ff; color:var(--accent); }
+  .lscroll { flex:1; overflow:auto; padding:0 16px 16px; }
+  .sect { font-size:11px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted);
+          font-weight:700; margin:14px 0 6px; }
+  .card { border:1px solid var(--border); border-radius:9px; padding:10px 12px; margin-bottom:8px; background:#fff; }
+  .card.run { border-color:#f0d8a8; background:#fffdf7; }
+  .fname { font-size:12.5px; font-weight:600; word-break:break-all; }
+  .fsub { font-size:11px; color:var(--muted); margin-top:2px; }
+  .bar { height:8px; background:#eef0f4; border-radius:6px; overflow:hidden; margin-top:8px; }
+  .bar > i { display:block; height:100%; background:var(--run); width:0; transition:width .25s linear; }
+  .bar.ind > i { width:35% !important; background:#cdd3df; animation:slide 1.1s infinite; }
+  @keyframes slide { 0%{margin-left:-35%} 100%{margin-left:100%} }
+  .qitem,.ditem { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:7px; font-size:12px; }
+  .qitem { color:var(--muted); }
+  .ditem { cursor:pointer; }
+  .ditem:hover { background:#eef3ff; }
+  .ditem.sel { background:#e7eeff; outline:1px solid #c7d4f5; }
+  .ditem .nm { flex:1; word-break:break-all; }
+  .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+  .dot.done{ background:var(--ok);} .dot.error{ background:var(--err);} .dot.running{ background:var(--run);} .dot.queued{ background:#c3c8d2;}
+  .tag { font-size:10.5px; color:var(--muted); white-space:nowrap; }
+  /* right */
+  .rhead { padding:12px 18px; border-bottom:1px solid var(--border); background:#fff;
+           display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .rhead .t { font-size:14px; font-weight:700; word-break:break-all; }
+  .chip { font-size:11px; background:#eef3ff; color:var(--accent); border-radius:20px; padding:2px 10px; font-weight:600; }
+  .rscroll { flex:1; overflow:auto; padding:16px 18px; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  pre.json { margin:0; background:#0f1220; border-radius:10px; padding:16px; overflow:auto;
+             font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:12px; line-height:1.55; color:#cbd5e1; }
+  .jk{color:#7aa2f7} .js{color:#9ece6a} .jn{color:#ff9e64} .jb{color:#bb9af7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- LEFT 20% -->
+  <div class="left">
+    <div class="lhead">
+      <h1>PaddleOCR Service</h1>
+      <div class="sub" id="modelLine">Đang tải model…</div>
+      <div class="stats">
+        <div class="stat"><b id="sQueue">0</b><span>Hàng đợi</span></div>
+        <div class="stat"><b id="sRun">0</b><span>Đang chạy</span></div>
+        <div class="stat"><b id="sDone">0</b><span>Đã xong</span></div>
+      </div>
+    </div>
+    <div id="drop">⬇ Kéo-thả PDF/ảnh vào đây để OCR thử</div>
+    <input type="file" id="fileInput" multiple
+           accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp" style="display:none">
+    <div class="lscroll" id="dyn"></div>
+  </div>
+
+  <!-- RIGHT 80% -->
+  <div class="right">
+    <div class="rhead" id="rhead"><span class="t">Kết quả</span>
+      <span class="tag">— chọn 1 file đã xong ở cột trái để xem</span></div>
+    <div class="rscroll" id="preview"><div class="empty">Chưa chọn file nào.</div></div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let STATE = null;         // dữ liệu /api/status gần nhất
+let clock = { t0: 0, serverNow: 0 };   // đồng bộ giờ server↔client cho ETA mượt
+let selected = null;      // {job, folder, name} file đang preview
+
+function fmtS(sec){ if(sec==null) return '—'; if(sec<1) return Math.round(sec*1000)+' ms';
+  if(sec<60) return sec.toFixed(1)+' s'; const m=Math.floor(sec/60); return m+'m '+(sec-m*60).toFixed(0)+'s'; }
+function esc(s){ return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+let pollTimer = null;
+function schedule(){
+  clearTimeout(pollTimer);
+  if(document.hidden) return;   // tab ẩn → dừng poll (hết ngập log)
+  const active = STATE && (STATE.queue>0 ||
+    (STATE.jobs||[]).some(j=>j.status==='running'||j.status==='queued'));
+  pollTimer = setTimeout(poll, active ? 800 : 3000);   // bận: 0.8s · rảnh: 3s
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) poll(); });
+
+async function poll(){
+  let d; try { d = await (await fetch('/api/status')).json(); } catch(e){ schedule(); return; }
+  STATE = d; clock = { t0: performance.now(), serverNow: d.now };
+  const m = d.model||{};
+  $('#modelLine').textContent =
+    `${m.det_model} + ${m.rec_model} · ${m.render_dpi} DPI · doc-orient ${m.doc_orient?'BẬT':'tắt'}`
+    + (d.avg_ms_per_page? ` · ~${fmtS(d.avg_ms_per_page/1000)}/trang` : '');
+  renderLeft();
+  schedule();
+}
+
+// Gom file theo trạng thái (giữ thứ tự job cũ→mới để queue đúng FIFO)
+function collectFiles(){
+  const jobs = [...STATE.jobs].sort((a,b)=>a.created_at-b.created_at);
+  const running=[], queued=[], done=[];
+  for(const j of jobs) for(const f of j.files){
+    const row = {...f, job:j.id};
+    if(f.status==='running') running.push(row);
+    else if(f.status==='queued') queued.push(row);
+    else done.push(row);     // done | error
+  }
+  done.reverse();            // mới xong lên đầu
+  return {running, queued, done};
+}
+
+function renderLeft(){
+  if(!STATE) return;
+  const { running, queued, done } = collectFiles();
+  $('#sQueue').textContent = queued.length;
+  $('#sRun').textContent = running.length;
+  $('#sDone').textContent = done.filter(f=>f.status==='done').length;
+
+  let h = '';
+  // Đang xử lý
+  h += `<div class="sect">Đang xử lý</div>`;
+  if(running.length){
+    for(const f of running) h += runCard(f);
+  } else {
+    h += `<div class="card"><div class="fsub">Không có file đang chạy.</div></div>`;
+  }
+  // Hàng đợi
+  h += `<div class="sect">Hàng đợi (${queued.length})</div>`;
+  if(queued.length){
+    for(const f of queued) h += `<div class="qitem"><span class="dot queued"></span>
+      <span class="nm">${esc(f.folder)}/${esc(f.name)}</span></div>`;
+  } else h += `<div class="qitem">— trống —</div>`;
+  // Đã xong
+  h += `<div class="sect">Đã xong (${done.length})</div>`;
+  for(const f of done){
+    const sel = selected && selected.job===f.job && selected.folder===f.folder && selected.name===f.name;
+    h += `<div class="ditem ${sel?'sel':''}" data-job="${f.job}" data-folder="${esc(f.folder)}" data-name="${esc(f.name)}">
+      <span class="dot ${f.status}"></span>
+      <span class="nm">${esc(f.folder)}/${esc(f.name)}</span>
+      <span class="tag">${f.status==='error'?'lỗi':(f.words+' vùng · '+fmtS(f.ms/1000))}</span></div>`;
+  }
+  const dyn = $('#dyn');
+  dyn.innerHTML = h;
+  dyn.querySelectorAll('.ditem').forEach(el=>el.onclick=()=>
+    openFile(el.dataset.job, el.dataset.folder, el.dataset.name));
+}
+
+function runCard(f){
+  const n = f.n_pages||1;
+  const avg = STATE.avg_ms_per_page||0;
+  const elapsed = Math.max(0, (clock.serverNow + (performance.now()-clock.t0)/1000) - (f.started_at||clock.serverNow));
+  let pct, remainTxt;
+  if(avg>0){                                   // đã có lịch sử → ETA thật
+    const est = avg*n/1000;                     // giây
+    pct = Math.min(99, elapsed/est*100);
+    remainTxt = `còn ~${fmtS(Math.max(0, est-elapsed))}`;
+  } else {                                      // file ĐẦU TIÊN chưa có lịch sử → trickle tiệm cận 95%
+    const tau = 20;                             // hằng thời gian (s): elapsed=tau → ~60%
+    pct = 95 * (1 - Math.exp(-elapsed/tau));    // luôn TIẾN, không lùi, tiến dần tới 95%
+    remainTxt = 'đang xử lý…';
+  }
+  const cur = Math.min(n, (f.pages_done||0) + 1);   // trang đang OCR (1-based), cho dễ đọc
+  return `<div class="card run">
+    <div class="fname">${esc(f.folder)}/${esc(f.name)}</div>
+    <div class="fsub">trang ${cur}/${n} · đã chạy ${fmtS(elapsed)} · ${remainTxt}</div>
+    <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div></div>`;
+}
+
+// Ticker 250ms → thanh ETA của file đang chạy nhích mượt giữa các lần poll
+setInterval(()=>{ if(!STATE) return; const { running } = collectFiles();
+  if(running.length){ // chỉ cập nhật card đang chạy, không đụng phần còn lại
+    const cards = document.querySelectorAll('#dyn .card.run');
+    running.forEach((f,i)=>{ if(cards[i]){ const tmp=document.createElement('div');
+      tmp.innerHTML=runCard(f); cards[i].replaceWith(tmp.firstElementChild); }});
+  }
+}, 250);
+
+// ─── Preview (chỉ đổi khi click, poll KHÔNG đụng vào) ───
+async function openFile(job, folder, name){
+  selected = { job, folder, name };
+  renderLeft();
+  $('#rhead').innerHTML = `<span class="t">${esc(folder)}/${esc(name)}</span><span class="tag">đang tải…</span>`;
+  $('#preview').innerHTML = `<div class="empty">Đang tải kết quả…</div>`;
+  let r; try { r = await (await fetch('/ocr/'+job)).json(); } catch(e){ r=null; }
+  const file = r && r.result && r.result.folders[folder] && r.result.folders[folder].files[name];
+  if(!file){ $('#preview').innerHTML = `<div class="empty">Không có dữ liệu.</div>`; return; }
+  if(file.error){ $('#rhead').innerHTML = `<span class="t">${esc(folder)}/${esc(name)}</span>`;
+    $('#preview').innerHTML = `<div class="empty">Lỗi: ${esc(file.error)}</div>`; return; }
+  const words = (file.pages||[]).reduce((a,p)=>a+p.words.length,0);
+  const sz = file.pages&&file.pages[0] ? `${file.pages[0].width}×${file.pages[0].height}px` : '';
+  $('#rhead').innerHTML = `<span class="t">${esc(folder)}/${esc(name)}</span>`
+    + `<span class="chip">${file.pages.length} trang</span>`
+    + `<span class="chip">${words} vùng</span>`
+    + `<span class="chip">${sz}</span>`
+    + `<span class="chip">${fmtS((file.total_ms||0)/1000)}</span>`;
+  // JSON gọn: mỗi trang → words[{id,text,score,box_norm,box,cx,cy}]
+  const view = { folder, file: name, pages: file.pages.map(p=>({
+      page:p.page, width:p.width, height:p.height, ocr_ms:p.ocr_ms,
+      words: p.words.map(w=>({id:w.id, text:w.text, score:w.score,
+        box_norm:w.box_norm, box:w.box, cx:w.cx, cy:w.cy})) })) };
+  $('#preview').innerHTML = `<pre class="json">${hl(view)}</pre>`;
+}
+
+// prettify + highlight JSON
+function hl(obj){
+  let s = JSON.stringify(obj, null, 2);
+  s = s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  return s.replace(/("(\\.|[^"\\])*")(\s*:)?|(\b(true|false|null)\b)|(-?\d+\.?\d*(e[-+]?\d+)?)/gi,
+    (m, str, _a, colon, bool, _b, num)=>{
+      if(str!==undefined && colon) return `<span class="jk">${str}</span>${colon}`;
+      if(str!==undefined) return `<span class="js">${str}</span>`;
+      if(bool!==undefined) return `<span class="jb">${m}</span>`;
+      if(num!==undefined) return `<span class="jn">${m}</span>`;
+      return m;
+    });
+}
+
+// ─── Drag-drop ───
+const drop=$('#drop'), input=$('#fileInput');
+drop.onclick=()=>input.click();
+input.onchange=()=>send(input.files);
+['dragover','dragenter'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');}));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over');}));
+drop.addEventListener('drop',e=>send(e.dataTransfer.files));
+async function send(list){
+  if(!list||!list.length) return;
+  const fd=new FormData(); fd.append('folder','dropzone');
+  for(const f of list) fd.append('files', f, 'dropzone/'+f.name);
+  await fetch('/ocr?async=1',{method:'POST',body:fd}); poll();
+}
+
+poll(); // tự lặp qua schedule(): bận 0.8s, rảnh 3s, dừng khi ẩn tab
+</script>
+</body>
+</html>
